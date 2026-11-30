@@ -103,7 +103,6 @@ body {
 .shortcut-item,
 .shortcut-actions,
 .shortcut-open,
-.field-label,
 #toast:popover-open {
   display: flex;
   align-items: center;
@@ -530,15 +529,15 @@ button {
   color: var(--text);
 }
 
-.variable-badge {
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--blue) 16%, var(--surface));
-  color: var(--blue-text);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+.variable-suffix {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.shortcut-item:hover .variable-suffix,
+.shortcut-item:focus-within .variable-suffix {
+  color: var(--text);
 }
 
 .open-indicator {
@@ -686,16 +685,6 @@ button {
   font-weight: 500;
 }
 
-.field-label {
-  justify-content: space-between;
-  margin: 16px 0 6px;
-  gap: 10px;
-}
-
-.field-label label {
-  margin: 0;
-}
-
 .conditional-field {
   display: flex;
   flex-direction: column;
@@ -802,7 +791,7 @@ button {
 .conditional-field[hidden],
 .destination-hints[hidden],
 .saved-actions[hidden],
-.variable-badge[hidden],
+.variable-suffix[hidden],
 .ui-icon[hidden] {
   display: none;
 }
@@ -829,6 +818,14 @@ mark {
     flex-basis: 100%;
     max-width: none;
     margin: 0;
+  }
+
+  .shortcut-open {
+    padding-right: 80px;
+  }
+
+  .open-indicator {
+    display: none;
   }
 }
 

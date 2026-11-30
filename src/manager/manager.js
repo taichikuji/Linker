@@ -32,7 +32,6 @@ const elements = {
   shortcutInput: document.getElementById('go-link'),
   urlInput: document.getElementById('full-link'),
   destinationHints: document.getElementById('destination-hints'),
-  variableBadge: document.getElementById('variable-badge'),
   fallbackField: document.getElementById('fallback-field'),
   fallbackInput: document.getElementById('fallback-link'),
   saveButton: document.getElementById('save'),
@@ -297,13 +296,16 @@ function renderEntries() {
   elements.itemList.appendChild(fragment);
 }
 
+function escapeSearchQuery(query) {
+  return query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 // Keep shortcut names and imported text out of HTML parsing.
 function highlightText(element, value) {
   const query = elements.search.value.trim();
   element.textContent = value;
   if (!query) return;
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const parts = value.split(new RegExp(`(${escaped})`, 'gi'));
+  const parts = value.split(new RegExp(`(${escapeSearchQuery(query)})`, 'gi'));
   element.replaceChildren(...parts.map((part, index) => index % 2
     ? Object.assign(document.createElement('mark'), { textContent: part })
     : document.createTextNode(part)));
@@ -329,8 +331,9 @@ function createEntry([shortcut, value]) {
   };
   icon.appendChild(favicon);
   highlightText(row.querySelector('.shortcut-name'), `go/${shortcut}`);
-  row.querySelector('.variable-badge').hidden = !parameterized;
-  highlightText(row.querySelector('.shortcut-url'), getTargetLabel(openUrl));
+  row.querySelector('.variable-suffix').hidden = !parameterized;
+  const query = elements.search.value.trim();
+  highlightText(row.querySelector('.shortcut-url'), getTargetLabel(openUrl, value.url, query));
   openButton.setAttribute(
     'aria-label',
     `Open ${parameterized ? 'parameterized shortcut ' : ''}go/${shortcut}: ${openUrl}`
@@ -346,9 +349,19 @@ function createEntry([shortcut, value]) {
   return row;
 }
 
-function getTargetLabel(url) {
+function getTargetLabel(url, pattern, query) {
   const parsed = new URL(url);
-  return `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`;
+  const label = `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`;
+  if (!query) return label;
+
+  const match = new RegExp(escapeSearchQuery(query), 'i');
+  if (match.test(label)) return label;
+  // Lead with a hidden match so ellipsis at narrow widths does not hide it again.
+  for (const candidate of [url, pattern]) {
+    const index = candidate.search(match);
+    if (index >= 0) return `${index > 0 ? '…' : ''}${candidate.slice(index)}`;
+  }
+  return label;
 }
 
 function startEditing(shortcut) {
@@ -409,7 +422,6 @@ async function testSavedShortcut() {
 function updateVariableFields() {
   // A parameterized URL needs a second, non-parameterized destination for go/name.
   const parameterized = hasVariable(elements.urlInput.value);
-  elements.variableBadge.hidden = !parameterized;
   elements.fallbackField.hidden = !parameterized;
   elements.fallbackInput.disabled = !parameterized;
   elements.fallbackInput.required = parameterized;

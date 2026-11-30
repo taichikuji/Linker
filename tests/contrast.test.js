@@ -73,8 +73,6 @@ test('manager color roles meet WCAG 2.2 contrast targets', () => {
 
     const highlightBackground = mix(blue[mode], 0.18, surface[mode]);
     expectContrast(`${name} highlighted text`, text[mode], highlightBackground, 4.5);
-    const variableBackground = mix(blue[mode], 0.16, surface[mode]);
-    expectContrast(`${name} variable badge`, blueText[mode], variableBackground, 4.5);
     const warningBackground = mix(yellow[mode], 0.1, surface[mode]);
     expectContrast(`${name} warning text`, text[mode], warningBackground, 4.5);
   }
