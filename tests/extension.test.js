@@ -595,7 +595,7 @@ test('the normal Add entry point is immediately reusable after saving with optio
     assert.equal(result.elements.get('go-link').value, '');
     assert.equal(result.elements.get('fallback-link').value, '');
     assert.equal(result.elements.get('full-link').value, granted ? 'https://example.com/current' : '');
-    assert.equal(result.elements.get('variable-badge').hidden, true);
+    assert.equal(result.elements.get('fallback-field').hidden, true);
     assert.deepEqual(result.permissionRequests, [{ permissions: ['tabs'] }]);
     assert.equal(result.tabQueries.length, granted ? 1 : 0);
     await saveManagerShortcut(result, 'next', 'https://example.com/new');
@@ -936,6 +936,7 @@ test('manager renders browser-cached favicons with shortcut-letter fallbacks', (
   const directIcon = directRow.querySelector('.shortcut-icon');
   const [directFavicon] = directIcon.children;
 
+  assert.equal(directRow.querySelector('.variable-suffix').hidden, true);
   assert.equal(directFavicon.className, 'shortcut-favicon');
   assert.equal(directFavicon.alt, '');
   assert.doesNotMatch(iconRule, /background:/);
@@ -957,6 +958,7 @@ test('manager renders browser-cached favicons with shortcut-letter fallbacks', (
   }])`, result.context);
   const [parameterizedFavicon] = parameterizedRow.querySelector('.shortcut-icon').children;
 
+  assert.equal(parameterizedRow.querySelector('.variable-suffix').hidden, false);
   assert.equal(
     parameterizedFavicon.src,
     'chrome-extension://linker/_favicon/?pageUrl=https%3A%2F%2Fgithub.com%2Fissues&size=32'
@@ -988,7 +990,7 @@ test('search keeps sorting, URL-only matches, Enter navigation, and clear/empty 
   const result = runManager({
     zebra: { url: 'https://example.com/Docs?hidden=secret' },
     docs: { url: 'https://example.com/docs' },
-    issue: { url: 'https://example.com/{*}?hidden=secret', fallbackUrl: 'https://example.com/default' }
+    issue: { url: 'https://example.com/{*}?hidden=secret', fallbackUrl: 'https://example.com/default#top' }
   });
   await vm.runInContext('initialize()', result.context);
   const search = result.elements.get('search');
@@ -1004,10 +1006,19 @@ test('search keeps sorting, URL-only matches, Enter navigation, and clear/empty 
   search.value = 'secret';
   await search.dispatch('input');
   assert.equal(rows().length, 2);
-  assert.ok(rows().every(row => ['.shortcut-name', '.shortcut-url'].every(selector =>
-    row.querySelector(selector).children.every(child => child.tagName !== 'MARK'))));
+  for (const row of rows()) {
+    const parts = row.querySelector('.shortcut-url').children;
+    assert.equal(parts.map(child => child.textContent).join(''), '…secret');
+    assert.deepEqual(parts.filter(child => child.tagName === 'MARK').map(child => child.textContent), ['secret']);
+  }
   await search.dispatch('keydown', { key: 'Enter' });
-  assert.equal(result.openedTabs.at(-1).url, 'https://example.com/default');
+  assert.equal(result.openedTabs.at(-1).url, 'https://example.com/default#top');
+
+  search.value = '#TOP';
+  await search.dispatch('input');
+  assert.equal(rows().length, 1);
+  assert.deepEqual(rows()[0].querySelector('.shortcut-url').children
+    .filter(child => child.tagName === 'MARK').map(child => child.textContent), ['#top']);
 
   search.value = 'missing';
   await search.dispatch('input');
@@ -1020,6 +1031,8 @@ test('search keeps sorting, URL-only matches, Enter navigation, and clear/empty 
   assert.equal(rows().length, 3);
   assert.equal(result.elements.get('empty-state').hidden, true);
   assert.ok(rows().every(row => row.querySelector('.shortcut-name').children.length === 0));
+  assert.deepEqual(rows().map(row => row.querySelector('.shortcut-url').textContent),
+    ['example.com/docs', 'example.com/default', 'example.com/Docs']);
 });
 
 test('Cmd/Ctrl+F selects search while preserving editable fields and dialogs', async () => {

@@ -92,18 +92,15 @@
             <svg class="ui-icon disclosure-icon" aria-hidden="true"><use href="#icon-down"></use></svg>
           </summary>
           <form id="editor-form" class="add-form">
-            <div class="field-label">
-              <label for="full-link">Destination URL</label>
-              <span id="variable-badge" class="variable-badge" hidden>Variable</span>
-            </div>
-            <input id="full-link" class="edit-input" name="url" type="url" required placeholder="https://example.com/items/{*}" spellcheck="false" aria-describedby="destination-hint destination-hints">
-            <p id="destination-hint" class="field-hint">Add <code>{*}</code> where the trailing go link value should appear.</p>
+            <label for="full-link">Destination URL</label>
+            <input id="full-link" class="edit-input" name="url" type="url" required placeholder="https://example.com/" spellcheck="false" aria-describedby="destination-hint destination-hints">
+            <p id="destination-hint" class="field-hint">Put <code>{*}</code> where the value goes. For example, <code>go/issues/123</code> replaces <code>{*}</code> with <code>123</code>.</p>
             <ul id="destination-hints" class="destination-hints" aria-label="Saved shortcuts for this destination" hidden></ul>
 
             <div id="fallback-field" class="conditional-field" hidden>
-              <label for="fallback-link">Default go link to</label>
+              <label for="fallback-link">Default URL</label>
               <input id="fallback-link" class="edit-input" name="fallback-url" type="url" placeholder="https://example.com/" spellcheck="false" aria-describedby="fallback-hint">
-              <p id="fallback-hint" class="field-hint">Used when no variable value is provided.</p>
+              <p id="fallback-hint" class="field-hint">Opens when you use the shortcut without a value.</p>
             </div>
 
             <label for="go-link">Shortcut</label>
@@ -153,7 +150,7 @@
         <span class="shortcut-copy">
           <span class="shortcut-heading">
             <strong class="shortcut-name"></strong>
-            <span class="variable-badge" title="Parameterized shortcut" aria-label="Parameterized shortcut" hidden>VAR</span>
+            <code class="variable-suffix" title="Accepts a value" aria-hidden="true" hidden>/{value}</code>
           </span>
           <span class="shortcut-url"></span>
         </span>
