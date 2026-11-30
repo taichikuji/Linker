@@ -647,6 +647,10 @@ button {
   background: var(--surface-hover);
 }
 
+.panel-summary:focus-visible {
+  outline-offset: -2px;
+}
+
 #add-section[open] > .panel-summary {
   border-bottom: 1px solid var(--surface1);
 }
