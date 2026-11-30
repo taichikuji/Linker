@@ -23,7 +23,7 @@ Linker brings personal `go/` shortcuts to your browser, with routing handled loc
 ## Preview
 
 <p align="center">
-  <img src="assets/linker-preview.webp" alt="Linker side panel showing saved shortcuts, including the variable go/issues shortcut" width="440">
+  <img src="assets/linker-preview.webp" alt="Linker beside its GitHub repository in a Mac browser window, showing three shortcuts including go/release" width="720">
 </p>
 
 ## How it works
