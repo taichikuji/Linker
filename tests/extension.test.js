@@ -206,6 +206,7 @@ function runManager(initialEntries = {}, options = {}) {
         return queried.get(selector);
       },
       replaceChildren(...children) {
+        this.textContent = children.map(child => child.textContent).join("");
         this.children = children;
       },
       select() {

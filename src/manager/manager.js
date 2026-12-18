@@ -11,6 +11,7 @@ const REGEX_RULE_WARNING_THRESHOLD = Math.max(0, MAX_REGEX_RULES - 100);
 
 const state = {
   entries: {},
+  sortedEntries: [],
   editingShortcut: null,
   editingEntry: null,
   loadRevision: 0,
@@ -198,9 +199,10 @@ async function loadEntries() {
   try {
     const stored = await chrome.storage.sync.get(null);
     if (revision !== state.loadRevision) return;
-    state.entries = Object.fromEntries(
-      Object.entries(stored).filter(([key, value]) => isStoredEntry(key, value))
-    );
+    state.sortedEntries = Object.entries(stored)
+      .filter(([key, value]) => isStoredEntry(key, value))
+      .sort(([left], [right]) => left.localeCompare(right));
+    state.entries = Object.fromEntries(state.sortedEntries);
     const saved = state.savedResult;
     const current = saved && Object.hasOwn(state.entries, saved.shortcut)
       ? state.entries[saved.shortcut] : null;
@@ -221,8 +223,7 @@ function renderDestinationHints() {
   if (state.savedResult || !isValidTargetUrl(elements.urlInput.value)) return;
 
   const destination = new URL(elements.urlInput.value).href;
-  Object.entries(state.entries)
-    .sort(([left], [right]) => left.localeCompare(right))
+  state.sortedEntries
     .forEach(([shortcut, value]) => {
       if (shortcut === state.editingShortcut) return;
       const exact = new URL(value.url).href === destination;
@@ -247,13 +248,11 @@ function renderDestinationHints() {
 
 function renderEntries() {
   const query = elements.search.value.trim().toLocaleLowerCase();
-  const entries = Object.entries(state.entries)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .filter(([shortcut, value]) => [
-      shortcut,
-      value.url,
-      value.fallbackUrl
-    ].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
+  const entries = !query ? state.sortedEntries : state.sortedEntries.filter(([shortcut, value]) => [
+    shortcut,
+    value.url,
+    value.fallbackUrl
+  ].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
 
   elements.itemList.replaceChildren();
 
@@ -278,8 +277,10 @@ function escapeSearchQuery(query) {
 // Keep shortcut names and imported text out of HTML parsing.
 function highlightText(element, value) {
   const query = elements.search.value.trim();
-  element.textContent = value;
-  if (!query) return;
+  if (!query) {
+    element.textContent = value;
+    return;
+  }
   const parts = value.split(new RegExp(`(${escapeSearchQuery(query)})`, 'gi'));
   element.replaceChildren(...parts.map((part, index) => index % 2
     ? Object.assign(document.createElement('mark'), { textContent: part })
@@ -298,6 +299,7 @@ function createEntry([shortcut, value]) {
 
   favicon.className = 'shortcut-favicon';
   favicon.alt = '';
+  favicon.loading = 'lazy';
   favicon.src = chrome.runtime.getURL(`_favicon/?pageUrl=${encodeURIComponent(openUrl)}&size=32`);
   favicon.onerror = () => {
     icon.replaceChildren();
