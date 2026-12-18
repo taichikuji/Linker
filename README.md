@@ -32,7 +32,7 @@ Linker's core workflow is simple: create a shortcut, then use `go/` to open it q
 
 ### Save a shortcut
 
-Click the Linker toolbar icon to open the side-panel manager, then select **Add new shortcut**. Use a unique, URL-safe name and an HTTP or HTTPS destination. A destination containing `{*}` requires a default URL for use without a value. Linker checks these inputs and the browser's shortcut capacity before saving; to change an existing shortcut, edit it instead.
+Click the Linker toolbar icon to open the side-panel manager, then select **Add new shortcut**. Use a unique, URL-safe name and an HTTP or HTTPS destination. A destination containing `{*}` requires a default URL without `{*}` for use without a value. Linker checks these inputs and the browser's shortcut capacity before saving; to change an existing shortcut, edit it instead.
 
 If the destination is already saved, Linker shows the matching shortcuts with an **Edit** action. Matches preserve query strings, fragments, and path differences; a shortcut's default URL is labeled separately. These hints are advisory, so you can save another name for the same destination.
 
@@ -77,7 +77,7 @@ Ordinary URLs, unknown shortcuts, and unsupported `go/` paths receive no redirec
 
 The manager displays shortcuts as a compact list, with search in the header and **More actions (⋮) → Help, Export, Import**. Click outside More actions or press Escape to close it. Press Cmd/Ctrl+F outside the editor or a dialog to focus search. Results highlight matching shortcut names and URL text, including query strings and fragments. Press Enter to open the first result. A `/{value}` suffix marks variable shortcuts. Opening one from the manager uses its default URL. In Chrome's address bar, type `go/` and press Space to see saved shortcut names matching the prefix you type; unknown or unsupported inputs do not open a tab.
 
-You can export shortcuts as JSON and import them into Linker, including compatible [Linkify](https://chromewebstore.google.com/detail/linkify/gojgbkejhelijlkgpmlbbkklljgmfljj) exports. Shortcuts use Chrome's sync storage and can sync between browsers according to your Chrome Sync settings. The manager follows your browser's light or dark theme.
+You can export shortcuts as JSON and import them into Linker, including compatible [Linkify](https://chromewebstore.google.com/detail/linkify/gojgbkejhelijlkgpmlbbkklljgmfljj) exports. Imports reject conflicting names after trimming and lowercasing. Shortcuts use Chrome's sync storage and can sync between browsers according to your Chrome Sync settings. The manager follows your browser's light or dark theme.
 
 Linker routes shortcuts in your browser without a developer-operated server or a Linker account. Destination websites, Chrome's favicon support, and Chrome Sync may use the network.
 

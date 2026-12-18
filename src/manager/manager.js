@@ -12,6 +12,8 @@ const REGEX_RULE_WARNING_THRESHOLD = Math.max(0, MAX_REGEX_RULES - 100);
 const state = {
   entries: {},
   editingShortcut: null,
+  editingEntry: null,
+  loadRevision: 0,
   savedResult: null,
   testingShortcut: false,
   windowId: null,
@@ -188,8 +190,10 @@ function updateCapacityWarning() {
 }
 
 async function loadEntries() {
+  const revision = ++state.loadRevision;
   try {
     const stored = await chrome.storage.sync.get(null);
+    if (revision !== state.loadRevision) return;
     state.entries = Object.fromEntries(
       Object.entries(stored).filter(([key, value]) => isStoredEntry(key, value))
     );
@@ -337,6 +341,7 @@ function startEditing(shortcut) {
 
   clearSavedResult();
   state.editingShortcut = shortcut;
+  state.editingEntry = entry;
   elements.shortcutInput.value = shortcut;
   elements.urlInput.value = entry.url;
   elements.fallbackInput.value = entry.fallbackUrl ?? '';
@@ -353,6 +358,7 @@ function resetForm() {
   elements.destinationHints.replaceChildren();
   elements.destinationHints.hidden = true;
   state.editingShortcut = null;
+  state.editingEntry = null;
   elements.shortcutInput.value = '';
   elements.fallbackInput.value = '';
   elements.formTitle.textContent = 'Add new shortcut';
@@ -394,6 +400,40 @@ function updateVariableFields() {
   elements.fallbackInput.required = parameterized;
 }
 
+// Compare the values seen before editing or confirming, inside the cross-panel lock.
+async function writeEntries(changes, remove, expected) {
+  return navigator.locks.request('linker-storage', async () => {
+    const stored = await chrome.storage.sync.get(null);
+    const keys = Object.keys(changes);
+    for (const key of remove ? [...keys, remove] : keys) {
+      const previous = Object.hasOwn(expected, key) ? expected[key] : undefined;
+      const current = Object.hasOwn(stored, key) ? stored[key] : undefined;
+      if (JSON.stringify(current) !== JSON.stringify(previous)) {
+        throw new Error('Shortcuts changed. Review the current list and try again.');
+      }
+    }
+    const next = { ...stored, ...changes };
+    if (remove) delete next[remove];
+    const valid = Object.entries(next).filter(([key, value]) => isStoredEntry(key, value));
+    if (keys.length && countRedirectRules(Object.fromEntries(valid)) > MAX_REGEX_RULES) {
+      throw new Error(`Browser limit is ${MAX_REGEX_RULES} redirect rules.`);
+    }
+    if (keys.length) await chrome.storage.sync.set(changes);
+    if (remove) {
+      try {
+        await chrome.storage.sync.remove(remove);
+      } catch (error) {
+        if (keys.length) throw new Error('New shortcut saved. Could not remove the original.');
+        throw error;
+      }
+    }
+    const result = await chrome.runtime.sendMessage({ type: 'rules-ready' }).catch(() => null);
+    if (result?.ok) return true;
+    showToast('Storage updated. Redirects could not be verified.', 'error');
+    return false;
+  });
+}
+
 async function saveShortcut() {
   const originalShortcut = state.editingShortcut;
   const shortcut = elements.shortcutInput.value.trim().toLowerCase();
@@ -427,23 +467,11 @@ async function saveShortcut() {
   const entry = { url };
   if (hasVariable(url)) entry.fallbackUrl = fallbackUrl;
 
-  const nextEntries = { ...state.entries, [shortcut]: entry };
-  if (originalShortcut && originalShortcut !== shortcut) delete nextEntries[originalShortcut];
-
-  if (countRedirectRules(nextEntries) > MAX_REGEX_RULES) {
-    showToast(`Cannot save: browser limit is ${MAX_REGEX_RULES} redirect rules.`, 'error');
-    return;
-  }
-
+  const expected = { [shortcut]: undefined };
+  if (originalShortcut) expected[originalShortcut] = state.editingEntry;
   try {
-    await chrome.storage.sync.set({ [shortcut]: entry });
-    if (originalShortcut && originalShortcut !== shortcut) {
-      await chrome.storage.sync.remove(originalShortcut);
-    }
-
-    state.entries = nextEntries;
-    renderEntries();
-    updateCapacityWarning();
+    const remove = originalShortcut !== shortcut ? originalShortcut : null;
+    if (!await writeEntries({ [shortcut]: entry }, remove, expected)) return;
     resetForm();
     elements.addSection.open = false;
     focusSearch();
@@ -451,7 +479,7 @@ async function saveShortcut() {
   } catch (error) {
     console.error('Error saving shortcut:', error);
     await loadEntries();
-    showToast('Could not save the shortcut. Sync storage may be full.', 'error');
+    showToast(error.message || 'Could not save the shortcut.', 'error');
   }
 }
 
@@ -465,19 +493,18 @@ async function openShortcut(url) {
 }
 
 async function deleteShortcut(shortcut) {
+  const expected = { [shortcut]: state.entries[shortcut] };
   const confirmed = await showConfirmModal(`Delete go/${shortcut}?`);
   if (!confirmed) return;
 
   try {
-    await chrome.storage.sync.remove(shortcut);
-    delete state.entries[shortcut];
+    if (!await writeEntries({}, shortcut, expected)) return;
     if (state.editingShortcut === shortcut) resetForm();
-    renderEntries();
-    updateCapacityWarning();
+    focusSearch();
     showToast(`Deleted go/${shortcut}.`, 'success');
   } catch (error) {
     console.error('Error deleting shortcut:', error);
-    showToast('Could not delete the shortcut.', 'error');
+    showToast(error.message || 'Could not delete the shortcut.', 'error');
   }
 }
 
@@ -568,11 +595,7 @@ async function importShortcuts(event) {
     }
 
     const imported = parseImportData(JSON.parse(await file.text()));
-    const nextEntries = { ...state.entries, ...imported.entries };
-
-    if (countRedirectRules(nextEntries) > MAX_REGEX_RULES) {
-      throw new Error(`Import exceeds the browser limit of ${MAX_REGEX_RULES} redirect rules.`);
-    }
+    const expected = state.entries;
     const replacementCount = Object.keys(imported.entries)
       .filter(shortcut => Object.hasOwn(state.entries, shortcut))
       .length;
@@ -584,10 +607,7 @@ async function importShortcuts(event) {
       if (!confirmed) return;
     }
 
-    await chrome.storage.sync.set(imported.entries);
-    state.entries = nextEntries;
-    renderEntries();
-    updateCapacityWarning();
+    if (!await writeEntries(imported.entries, null, expected)) return;
 
     const suffix = imported.skippedCount > 0
       ? ` Skipped ${imported.skippedCount} invalid.`

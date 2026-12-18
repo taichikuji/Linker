@@ -9,6 +9,7 @@ const MAX_REGEX_RULES = chrome.declarativeNetRequest.MAX_NUMBER_OF_REGEX_RULES;
 // This is always kept fulfilled after logging a failure, so a bad update cannot
 // prevent the next storage change from rebuilding redirect rules.
 let ruleSyncQueue = Promise.resolve();
+let appliedSnapshot;
 
 /**
  * Escapes text before inserting it into a declarativeNetRequest RE2 pattern.
@@ -83,8 +84,10 @@ function buildRedirectRules(entries) {
 /**
  * Atomically replaces Linker's dynamic redirect rules.
  */
-async function updateRedirectRules() {
+async function updateRedirectRules(verifyOnly) {
   const entries = await getStoredEntries();
+  const snapshot = JSON.stringify(entries);
+  if (verifyOnly && snapshot === appliedSnapshot) return entries;
   const newRules = buildRedirectRules(entries);
 
   if (newRules.length > MAX_REGEX_RULES) {
@@ -99,14 +102,15 @@ async function updateRedirectRules() {
     removeRuleIds: oldRules.map(rule => rule.id),
     addRules: newRules
   });
+  appliedSnapshot = snapshot;
   return entries;
 }
 
 /**
  * Serializes updates so rapid sync-storage changes cannot install stale rules.
  */
-function scheduleRuleUpdate() {
-  const next = ruleSyncQueue.then(updateRedirectRules, updateRedirectRules);
+function scheduleRuleUpdate(verifyOnly = false) {
+  const next = ruleSyncQueue.then(() => updateRedirectRules(verifyOnly));
   ruleSyncQueue = next.catch(error => {
     console.error('Error updating Linker redirect rules:', error);
   });
@@ -126,8 +130,9 @@ async function testShortcut(shortcut) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== 'test-shortcut') return;
-  testShortcut(message.shortcut).then(
+  if (message?.type !== 'test-shortcut' && message?.type !== 'rules-ready') return;
+  const operation = message.type === 'rules-ready' ? scheduleRuleUpdate(true) : testShortcut(message.shortcut);
+  operation.then(
     () => sendResponse({ ok: true }),
     error => sendResponse({ ok: false, error: error.message || 'Could not test the shortcut.' })
   );
@@ -174,9 +179,9 @@ chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
   if (!shortcut || new URL(url).pathname !== `/${input}`) return;
 
   try {
-    const entry = (await chrome.storage.sync.get(shortcut))[shortcut];
+    const entry = (await scheduleRuleUpdate(true)).find(([key]) => key === shortcut)?.[1];
     const suffix = input.slice(name.length + 1);
-    if (!isStoredEntry(shortcut, entry) || (suffix && !hasVariable(entry.url))) return;
+    if (!entry || (suffix && !hasVariable(entry.url))) return;
 
     await (disposition === 'currentTab'
       ? chrome.tabs.update({ url })

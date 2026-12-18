@@ -263,6 +263,7 @@ function runManager(initialEntries = {}, options = {}) {
     runtime: {
       getURL: path => `chrome-extension://linker/${path}`,
       sendMessage: async message => {
+        if (message.type === 'rules-ready') return { ok: !options.failRouting };
         runtimeMessages.push(clone(message));
         return options.sendMessage ? options.sendMessage(clone(message)) : { ok: true };
       },
@@ -272,11 +273,14 @@ function runManager(initialEntries = {}, options = {}) {
       sync: {
         get: async () => clone(entries),
         remove: async key => {
+          if (options.failRemove) throw new Error('Remove failed');
           delete entries[key];
+          listeners.storageChanged({ [key]: {} }, 'sync');
         },
         set: async values => {
           if (options.failStorageSet) throw new Error('Storage write failed');
           entries = { ...entries, ...clone(values) };
+          listeners.storageChanged(values, 'sync');
         }
       },
       onChanged: eventSlot(listeners, 'storageChanged')
@@ -295,6 +299,7 @@ function runManager(initialEntries = {}, options = {}) {
 
   const context = vm.createContext({
     chrome: api,
+    navigator: { locks: { request: (_, callback) => callback() } },
     Blob,
     URL,
     clearTimeout: id => timers.delete(id),
@@ -1427,4 +1432,49 @@ test('storage, rules and imports agree on names and literal defaults', async () 
   assert.deepEqual([...vm.runInContext('Object.keys(state.entries)', manager.context)], ['valid']);
   assert.equal(manager.context.parseImportData(entries).skippedCount, 2);
   assert.throws(() => manager.context.parseImportData({ Docs: entries.valid, ' docs ': entries.valid }), /Duplicate/);
+});
+
+test('stale edits and confirmed replacements cannot overwrite newer sync data', async () => {
+  const manager = runManager({ doc: { url: 'https://old.example/' } });
+  await manager.context.initialize();
+  manager.context.startEditing('doc');
+  const current = { doc: { url: 'https://current.example/' } };
+  manager.setEntries(current);
+  await manager.context.loadEntries();
+  await manager.context.saveShortcut();
+  assert.deepEqual(manager.getEntries(), current);
+  assert.match(manager.elements.get('toast-message').textContent, /changed/);
+  const importing = manager.context.importShortcuts({ target: { files: [{ text: async () => '{"doc":"https://import.example/"}' }] } });
+  await new Promise(setImmediate);
+  manager.setEntries({});
+  manager.elements.get('confirm-ok').click();
+  await importing;
+  assert.deepEqual(manager.getEntries(), {});
+});
+
+test('partial rename and unavailable routing never report success', async () => {
+  const manager = runManager({ doc: { url: 'https://old.example/' } }, { failRemove: true });
+  await manager.context.initialize();
+  manager.context.startEditing('doc');
+  manager.elements.get('go-link').value = 'new';
+  await manager.context.saveShortcut();
+  assert.deepEqual(Object.keys(manager.getEntries()), ['doc', 'new']);
+  assert.match(manager.elements.get('toast-message').textContent, /original/);
+  const disconnected = runManager({}, { failRouting: true });
+  await disconnected.context.initialize();
+  await saveManagerShortcut(disconnected, 'docs');
+  assert.equal(disconnected.elements.get('toast').dataset.type, 'error');
+  assert.equal(disconnected.elements.get('saved-actions').hidden, true);
+});
+
+test('routing acknowledgement checks the applied snapshot and recovers after failure', async () => {
+  const options = { entries: {}, failRuleUpdateAt: 2 };
+  const worker = runBackground(options);
+  await worker.updated;
+  const check = () => sendBackgroundMessage(worker, { type: 'rules-ready' });
+  assert.equal((await check()).ok, true);
+  options.entries = { doc: { url: 'https://example.org/' } };
+  assert.equal((await check()).ok, false);
+  assert.equal((await check()).ok, true);
+  assert.equal(worker.appliedUpdates.at(-1).addRules.length, 1);
 });
