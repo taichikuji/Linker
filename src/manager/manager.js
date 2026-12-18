@@ -68,7 +68,7 @@ chrome.runtime.onMessage.addListener(message => {
   if (message?.type === 'focus-search' && message.windowId === state.windowId) {
     focusSearch();
   }
-  if (message?.type === 'rule-update-failed') {
+  if (message?.type === 'rule-update-failed' && !state.savedResult?.retry) {
     showToast('Shortcuts were saved, but browser routing could not be updated.', 'error');
   }
 });
@@ -150,7 +150,7 @@ function setupEventListeners() {
     elements.addSection.open = false;
     elements.addSection.querySelector('summary').focus();
   });
-  elements.testButton.addEventListener('click', testSavedShortcut);
+  elements.testButton.addEventListener('click', runSavedAction);
   elements.savedEditButton.addEventListener('click', () => {
     if (state.savedResult) startEditing(state.savedResult.shortcut);
   });
@@ -375,13 +375,23 @@ function clearSavedResult() {
   if (state.savedResult) hideToast();
 }
 
-async function testSavedShortcut() {
+async function runSavedAction() {
   if (!state.savedResult || state.testingShortcut) return;
   const saved = state.savedResult;
   state.testingShortcut = true;
   elements.testButton.disabled = true;
   scheduleToastDismissal();
   try {
+    if (saved.retry) {
+      const ready = await redirectsReady();
+      if (state.savedResult !== saved) return;
+      if (!ready) {
+        showToast(`Retry failed. go/${saved.shortcut} is still saved.`, 'error', saved);
+        return;
+      }
+      showToast(`Redirect ready for go/${saved.shortcut}.`, 'success', { ...saved, retry: false });
+      return;
+    }
     const response = await chrome.runtime.sendMessage({
       type: 'test-shortcut', shortcut: saved.shortcut
     });
@@ -404,6 +414,11 @@ function updateVariableFields() {
   elements.fallbackField.hidden = !parameterized;
   elements.fallbackInput.disabled = !parameterized;
   elements.fallbackInput.required = parameterized;
+}
+
+async function redirectsReady() {
+  const result = await chrome.runtime.sendMessage({ type: 'rules-ready' }).catch(() => null);
+  return result?.ok === true;
 }
 
 // Compare the values seen before editing or confirming, inside the cross-panel lock.
@@ -433,10 +448,7 @@ async function writeEntries(changes, remove, expected) {
         throw error;
       }
     }
-    const result = await chrome.runtime.sendMessage({ type: 'rules-ready' }).catch(() => null);
-    if (result?.ok) return true;
-    showToast('Storage updated. Redirects could not be verified.', 'error');
-    return false;
+    return redirectsReady();
   });
 }
 
@@ -477,10 +489,14 @@ async function saveShortcut() {
   if (originalShortcut) expected[originalShortcut] = state.editingEntry;
   try {
     const remove = originalShortcut !== shortcut ? originalShortcut : null;
-    if (!await writeEntries({ [shortcut]: entry }, remove, expected)) return;
+    const ready = await writeEntries({ [shortcut]: entry }, remove, expected);
     resetForm();
     elements.addSection.open = false;
     focusSearch();
+    if (!ready) {
+      showToast(`Saved go/${shortcut}. Redirect not verified.`, 'error', { shortcut, entry, retry: true });
+      return;
+    }
     showToast(`${originalShortcut ? 'Updated' : 'Saved'} go/${shortcut}.`, 'success', { shortcut, entry });
   } catch (error) {
     console.error('Error saving shortcut:', error);
@@ -504,7 +520,10 @@ async function deleteShortcut(shortcut) {
   if (!confirmed) return;
 
   try {
-    if (!await writeEntries({}, shortcut, expected)) return;
+    if (!await writeEntries({}, shortcut, expected)) {
+      showToast('Storage updated. Redirects could not be verified.', 'error');
+      return;
+    }
     if (state.editingShortcut === shortcut) resetForm();
     focusSearch();
     showToast(`Deleted go/${shortcut}.`, 'success');
@@ -613,7 +632,10 @@ async function importShortcuts(event) {
       if (!confirmed) return;
     }
 
-    if (!await writeEntries(imported.entries, null, expected)) return;
+    if (!await writeEntries(imported.entries, null, expected)) {
+      showToast('Storage updated. Redirects could not be verified.', 'error');
+      return;
+    }
 
     const suffix = imported.skippedCount > 0
       ? ` Skipped ${imported.skippedCount} invalid.`
@@ -635,7 +657,9 @@ function showToast(message, type = 'success', saved = null) {
   state.savedResult = saved;
   elements.savedActions.hidden = !saved;
   if (saved) {
-    elements.testButton.setAttribute('aria-label', `Test shortcut go/${saved.shortcut}`);
+    const action = saved.retry ? 'Retry redirect' : 'Test shortcut';
+    elements.testButton.textContent = action;
+    elements.testButton.setAttribute('aria-label', `${action} go/${saved.shortcut}`);
     elements.savedEditButton.setAttribute('aria-label', `Edit go/${saved.shortcut}`);
   }
   elements.toastMessage.textContent = message;
@@ -647,7 +671,7 @@ function showToast(message, type = 'success', saved = null) {
 function scheduleToastDismissal() {
   clearTimeout(state.toastTimeout);
   state.toastTimeout = null;
-  if (!elements.toast.matches(':popover-open') || state.testingShortcut
+  if (!elements.toast.matches(':popover-open') || state.savedResult?.retry || state.testingShortcut
     || elements.toast.matches(':hover, :focus-within')) return;
   state.toastTimeout = setTimeout(hideToast, state.savedResult ? 8000 : 3500);
 }

@@ -1466,7 +1466,7 @@ test('partial rename and unavailable routing never report success', async () => 
   await disconnected.context.initialize();
   await saveManagerShortcut(disconnected, 'docs');
   assert.equal(disconnected.elements.get('toast').dataset.type, 'error');
-  assert.equal(disconnected.elements.get('saved-actions').hidden, true);
+  assert.equal(disconnected.elements.get('test-shortcut').textContent, 'Retry redirect');
 });
 
 test('routing acknowledgement checks the applied snapshot and recovers after failure', async () => {
@@ -1503,4 +1503,29 @@ test('a rejected replacement retires stale routes without touching unchanged sho
   options.entries.c.url = 'https://example.org/new';
   assert.equal((await sendBackgroundMessage(worker, { type: 'rules-ready' })).ok, false);
   assert.deepEqual(worker.appliedUpdates.at(-1), { removeRuleIds: [1, 3] });
+});
+
+test('retry installs the saved redirect without another write or navigation', async () => {
+  const manager = runManager();
+  const worker = runBackground({ getEntries: manager.getEntries, failRuleUpdateAt: 2 });
+  await worker.updated;
+  const { chrome } = manager.context;
+  chrome.runtime.sendMessage = message => sendBackgroundMessage(worker, message);
+  const set = chrome.storage.sync.set;
+  let writes = 0;
+  chrome.storage.sync.set = values => { writes++; return set(values); };
+  await manager.context.initialize();
+  await saveManagerShortcut(manager, 'docs');
+  const action = manager.elements.get('test-shortcut');
+  assert.equal(manager.elements.get('add-section').open, false);
+  assert.equal(manager.elements.get('toast').dataset.type, 'error');
+  assert.equal(action.textContent, 'Retry redirect');
+  await manager.advanceTime(10000);
+  assert.equal(manager.elements.get('toast').matches(':popover-open'), true);
+  await action.click();
+  assert.equal(writes, 1);
+  assert.equal(worker.appliedUpdates.at(-1).addRules[0].action.redirect.url, 'https://example.com/docs');
+  assert.deepEqual(worker.navigations, []);
+  assert.equal(manager.elements.get('toast').dataset.type, 'success');
+  assert.equal(action.textContent, 'Test shortcut');
 });

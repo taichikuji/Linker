@@ -36,7 +36,9 @@ Click the Linker toolbar icon to open the side-panel manager, then select **Add 
 
 If the destination is already saved, Linker shows the matching shortcuts with an **Edit** action. Matches preserve query strings, fragments, and path differences; a shortcut's default URL is labeled separately. These hints are advisory, so you can save another name for the same destination.
 
-After saving, the editor closes and **Add new shortcut** is immediately available again. A notification offers optional **Test shortcut** and **Edit** actions; dismiss it with × or Escape, or let it disappear after eight seconds. The timer pauses while you hover, focus its controls, or run a test. Test opens the actual `go/<shortcut>` address in a new tab after the browser's redirect rules are ready. For a parameterized shortcut, it tests the default destination. Opening the test tab does not verify that the destination website is available.
+If a shortcut is saved but its redirect cannot be verified, the editor closes and **Retry redirect** stays available until dismissed. Retrying checks the browser rules without saving the shortcut again or opening a tab.
+
+After a successful save and redirect check, the editor closes and **Add new shortcut** is immediately available again. A notification offers optional **Test shortcut** and **Edit** actions; dismiss it with × or Escape, or let it disappear after eight seconds. The timer pauses while you hover, focus its controls, or run a test. Test opens the actual `go/<shortcut>` address in a new tab after the browser's redirect rules are ready. For a parameterized shortcut, it tests the default destination. Opening the test tab does not verify that the destination website is available.
 
 ```mermaid
 flowchart TD
