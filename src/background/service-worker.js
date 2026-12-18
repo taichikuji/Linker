@@ -1,46 +1,15 @@
-// Constants and Configuration
+importScripts('../validation.js');
+
 const CONFIG = {
   STORAGE_NAMESPACE: 'sync',
-  ALLOWED_PROTOCOLS: ['http:', 'https:'],
-  RESOURCE_TYPES: ['main_frame'],
-  VARIABLE_TOKEN: '{*}'
+  RESOURCE_TYPES: ['main_frame']
 };
 
 const MAX_REGEX_RULES = chrome.declarativeNetRequest.MAX_NUMBER_OF_REGEX_RULES;
 // This is always kept fulfilled after logging a failure, so a bad update cannot
 // prevent the next storage change from rebuilding redirect rules.
 let ruleSyncQueue = Promise.resolve();
-
-/**
- * Returns true when a stored value contains a redirectable web URL.
- * In order to provide migration path from Linkify to Linker,
- * existing Linkify entries, which use the shape `{ url, rules }`, are also considered valid.
- * The fallback URL is required only for parameterized entries.
- */
-function isValidStoredEntry(value) {
-  if (!value || typeof value !== 'object' || typeof value.url !== 'string') {
-    return false;
-  }
-
-  if (!isValidTargetUrl(value.url)) {
-    return false;
-  }
-
-  return !hasVariable(value.url)
-    || (typeof value.fallbackUrl === 'string' && isValidTargetUrl(value.fallbackUrl));
-}
-
-function isValidTargetUrl(url) {
-  try {
-    return CONFIG.ALLOWED_PROTOCOLS.includes(new URL(url).protocol);
-  } catch {
-    return false;
-  }
-}
-
-function hasVariable(url) {
-  return url.includes(CONFIG.VARIABLE_TOKEN);
-}
+let appliedSnapshot;
 
 /**
  * Escapes text before inserting it into a declarativeNetRequest RE2 pattern.
@@ -60,7 +29,7 @@ function escapeOmniboxText(value) {
 async function getStoredEntries() {
   const stored = await chrome.storage[CONFIG.STORAGE_NAMESPACE].get(null);
   return Object.entries(stored)
-    .filter(([, value]) => isValidStoredEntry(value))
+    .filter(([key, value]) => isStoredEntry(key, value))
     .sort(([left], [right]) => left.localeCompare(right));
 }
 
@@ -79,7 +48,7 @@ function buildRedirectRules(entries) {
     const defaultUrl = parameterized ? value.fallbackUrl : value.url;
 
     if (parameterized) {
-      const regexSubstitution = value.url.replaceAll(CONFIG.VARIABLE_TOKEN, '\\1');
+      const regexSubstitution = value.url.replaceAll(VARIABLE_TOKEN, '\\1');
 
       rules.push({
         id: nextRuleId++,
@@ -115,30 +84,39 @@ function buildRedirectRules(entries) {
 /**
  * Atomically replaces Linker's dynamic redirect rules.
  */
-async function updateRedirectRules() {
+async function updateRedirectRules(verifyOnly) {
   const entries = await getStoredEntries();
+  const snapshot = JSON.stringify(entries);
+  if (verifyOnly && snapshot === appliedSnapshot) return entries;
   const newRules = buildRedirectRules(entries);
 
-  if (newRules.length > MAX_REGEX_RULES) {
-    throw new Error(
-      `Generated ${newRules.length} regex rules; browser limit is ${MAX_REGEX_RULES}.`
-    );
-  }
-
   const oldRules = await chrome.declarativeNetRequest.getDynamicRules();
-
-  await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: oldRules.map(rule => rule.id),
-    addRules: newRules
-  });
+  try {
+    if (newRules.length > MAX_REGEX_RULES) {
+      throw new Error(`Generated ${newRules.length} regex rules; browser limit is ${MAX_REGEX_RULES}.`);
+    }
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: oldRules.map(rule => rule.id),
+      addRules: newRules
+    });
+  } catch (error) {
+    // Atomic rejection leaves old destinations active. Retire only obsolete routes.
+    appliedSnapshot = undefined;
+    const route = rule => JSON.stringify([rule.condition.regexFilter, rule.action.redirect]);
+    const wanted = new Set(newRules.map(route));
+    const stale = oldRules.filter(rule => !wanted.has(route(rule))).map(rule => rule.id);
+    if (stale.length) await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: stale });
+    throw error;
+  }
+  appliedSnapshot = snapshot;
   return entries;
 }
 
 /**
  * Serializes updates so rapid sync-storage changes cannot install stale rules.
  */
-function scheduleRuleUpdate() {
-  const next = ruleSyncQueue.then(updateRedirectRules, updateRedirectRules);
+function scheduleRuleUpdate(verifyOnly = false) {
+  const next = ruleSyncQueue.then(() => updateRedirectRules(verifyOnly));
   ruleSyncQueue = next.catch(error => {
     console.error('Error updating Linker redirect rules:', error);
   });
@@ -146,15 +124,8 @@ function scheduleRuleUpdate() {
 }
 
 async function testShortcut(shortcut) {
-  if (typeof shortcut !== 'string' || !shortcut || shortcut.length > 100
-    || /[\s/?#&%\\]/u.test(shortcut)) {
-    throw new Error('Cannot test an invalid shortcut.');
-  }
-
+  if (!isValidShortcut(shortcut)) throw new Error('Cannot test an invalid shortcut.');
   const url = `http://go/${shortcut}`;
-  if (new URL(url).pathname !== `/${shortcut}`) {
-    throw new Error('Cannot test an invalid shortcut.');
-  }
 
   // Use the applied snapshot, rather than racing storage against rule installation.
   const appliedEntries = await scheduleRuleUpdate();
@@ -165,8 +136,9 @@ async function testShortcut(shortcut) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== 'test-shortcut') return;
-  testShortcut(message.shortcut).then(
+  if (message?.type !== 'test-shortcut' && message?.type !== 'rules-ready') return;
+  const operation = message.type === 'rules-ready' ? scheduleRuleUpdate(true) : testShortcut(message.shortcut);
+  operation.then(
     () => sendResponse({ ok: true }),
     error => sendResponse({ ok: false, error: error.message || 'Could not test the shortcut.' })
   );
@@ -213,9 +185,9 @@ chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
   if (!shortcut || new URL(url).pathname !== `/${input}`) return;
 
   try {
-    const entry = (await chrome.storage.sync.get(shortcut))[shortcut];
+    const entry = (await scheduleRuleUpdate(true)).find(([key]) => key === shortcut)?.[1];
     const suffix = input.slice(name.length + 1);
-    if (!isValidStoredEntry(entry) || (suffix && !hasVariable(entry.url))) return;
+    if (!entry || (suffix && !hasVariable(entry.url))) return;
 
     await (disposition === 'currentTab'
       ? chrome.tabs.update({ url })

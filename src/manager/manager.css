@@ -409,7 +409,6 @@ button.filled:hover {
 }
 
 body {
-  min-width: 320px;
   height: 100vh;
   overflow: hidden;
 }

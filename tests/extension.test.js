@@ -5,6 +5,7 @@ const { test } = require('bun:test');
 const vm = require('node:vm');
 
 const root = join(__dirname, '..');
+const validationSource = readFileSync(join(root, 'src/validation.js'), 'utf8');
 const backgroundSource = readFileSync(
   join(root, 'src/background/service-worker.js'),
   'utf8'
@@ -43,7 +44,8 @@ function runBackground(options = {}) {
   const api = {
     declarativeNetRequest: {
       MAX_NUMBER_OF_REGEX_RULES: 1000,
-      getDynamicRules: async () => [{ id: 99 }],
+      getDynamicRules: async () => appliedUpdates.at(-1)?.addRules ??
+        [{ id: 99, condition: { regexFilter: 'old' }, action: { redirect: { url: 'https://old.example/' } } }],
       updateDynamicRules: async details => {
         ruleUpdateCalls += 1;
         await options.beforeRuleUpdate?.(clone(details), ruleUpdateCalls);
@@ -105,6 +107,7 @@ function runBackground(options = {}) {
     URL,
     console: { error: (...args) => errors.push(args) }
   });
+  context.importScripts = () => vm.runInContext(validationSource, context);
   vm.runInContext(backgroundSource, context);
 
   return {
@@ -204,6 +207,7 @@ function runManager(initialEntries = {}, options = {}) {
         return queried.get(selector);
       },
       replaceChildren(...children) {
+        this.textContent = children.map(child => child.textContent).join("");
         this.children = children;
       },
       select() {
@@ -261,6 +265,7 @@ function runManager(initialEntries = {}, options = {}) {
     runtime: {
       getURL: path => `chrome-extension://linker/${path}`,
       sendMessage: async message => {
+        if (message.type === 'rules-ready') return { ok: !options.failRouting };
         runtimeMessages.push(clone(message));
         return options.sendMessage ? options.sendMessage(clone(message)) : { ok: true };
       },
@@ -270,11 +275,14 @@ function runManager(initialEntries = {}, options = {}) {
       sync: {
         get: async () => clone(entries),
         remove: async key => {
+          if (options.failRemove) throw new Error('Remove failed');
           delete entries[key];
+          listeners.storageChanged({ [key]: {} }, 'sync');
         },
         set: async values => {
           if (options.failStorageSet) throw new Error('Storage write failed');
           entries = { ...entries, ...clone(values) };
+          listeners.storageChanged(values, 'sync');
         }
       },
       onChanged: eventSlot(listeners, 'storageChanged')
@@ -293,6 +301,7 @@ function runManager(initialEntries = {}, options = {}) {
 
   const context = vm.createContext({
     chrome: api,
+    navigator: { locks: { request: (_, callback) => callback() } },
     Blob,
     URL,
     clearTimeout: id => timers.delete(id),
@@ -304,6 +313,7 @@ function runManager(initialEntries = {}, options = {}) {
       return id;
     }
   });
+  vm.runInContext(validationSource, context);
   vm.runInContext(managerSource, context);
 
   return {
@@ -396,6 +406,7 @@ test('destination hints match parsed URLs while preserving paths, queries, and f
 test('destination hints distinguish literal templates and default destinations and render text safely', async () => {
   const result = runManager({
     issue: { url: 'https://example.com/issues/{*}', fallbackUrl: 'https://example.com/issues' },
+    'a+b': { url: 'https://example.com/issues' },
     'a<b&c': { url: 'https://example.com/issues' }
   });
   await vm.runInContext('initialize()', result.context);
@@ -405,7 +416,7 @@ test('destination hints distinguish literal templates and default destinations a
   input.value = 'https://example.com/issues';
   await input.dispatch('input');
   assert.deepEqual(hints.children.map(row => row.children[0].textContent), [
-    'Already saved as go/a<b&c', 'Default destination for go/issue'
+    'Already saved as go/a+b', 'Default destination for go/issue'
   ]);
   assert.equal(hints.children[0].children[0].tagName, 'SPAN');
   assert.equal(hints.children[0].children[0].children.length, 0);
@@ -1408,4 +1419,113 @@ test('manifest defines a Chromium MV3 service worker', () => {
   assert.equal(manifest.omnibox.keyword, 'go/');
   assert.deepEqual(manifest.host_permissions, ['*://go/*']);
   assert.equal(manifest.permissions.includes('unlimitedStorage'), false);
+});
+
+test('storage, rules and imports agree on names and literal defaults', async () => {
+  const entries = {
+    'bad/path': { url: 'https://example.org/' },
+    broken: { url: 'https://example.org/{*}', fallbackUrl: 'https://example.org/{*}' },
+    valid: { url: 'https://example.org/', rules: [] }
+  };
+  const background = runBackground({ entries });
+  assert.equal((await background.updated).addRules.length, 1);
+  const manager = runManager(entries);
+  await vm.runInContext('initialize()', manager.context);
+  assert.deepEqual([...vm.runInContext('Object.keys(state.entries)', manager.context)], ['valid']);
+  assert.equal(manager.context.parseImportData(entries).skippedCount, 2);
+  assert.throws(() => manager.context.parseImportData({ Docs: entries.valid, ' docs ': entries.valid }), /Duplicate/);
+});
+
+test('stale edits and confirmed replacements cannot overwrite newer sync data', async () => {
+  const manager = runManager({ doc: { url: 'https://old.example/' } });
+  await manager.context.initialize();
+  manager.context.startEditing('doc');
+  const current = { doc: { url: 'https://current.example/' } };
+  manager.setEntries(current);
+  await manager.context.loadEntries();
+  await manager.context.saveShortcut();
+  assert.deepEqual(manager.getEntries(), current);
+  assert.match(manager.elements.get('toast-message').textContent, /changed/);
+  const importing = manager.context.importShortcuts({ target: { files: [{ text: async () => '{"doc":"https://import.example/"}' }] } });
+  await new Promise(setImmediate);
+  manager.setEntries({});
+  manager.elements.get('confirm-ok').click();
+  await importing;
+  assert.deepEqual(manager.getEntries(), {});
+});
+
+test('partial rename and unavailable routing never report success', async () => {
+  const manager = runManager({ doc: { url: 'https://old.example/' } }, { failRemove: true });
+  await manager.context.initialize();
+  manager.context.startEditing('doc');
+  manager.elements.get('go-link').value = 'new';
+  await manager.context.saveShortcut();
+  assert.deepEqual(Object.keys(manager.getEntries()), ['doc', 'new']);
+  assert.match(manager.elements.get('toast-message').textContent, /original/);
+  const disconnected = runManager({}, { failRouting: true });
+  await disconnected.context.initialize();
+  await saveManagerShortcut(disconnected, 'docs');
+  assert.equal(disconnected.elements.get('toast').dataset.type, 'error');
+  assert.equal(disconnected.elements.get('test-shortcut').textContent, 'Retry redirect');
+});
+
+test('routing acknowledgement checks the applied snapshot and recovers after failure', async () => {
+  const options = { entries: {}, failRuleUpdateAt: 2 };
+  const worker = runBackground(options);
+  await worker.updated;
+  const check = () => sendBackgroundMessage(worker, { type: 'rules-ready' });
+  assert.equal((await check()).ok, true);
+  options.entries = { doc: { url: 'https://example.org/' } };
+  assert.equal((await check()).ok, false);
+  assert.equal((await check()).ok, true);
+  assert.equal(worker.appliedUpdates.at(-1).addRules.length, 1);
+});
+
+test('late URL prefill does not replace a typed destination', async () => {
+  const manager = runManager({}, { activeTab: { url: 'https://tab.example/' } });
+  await manager.context.initialize();
+  manager.elements.get('add-section').open = true;
+  const pending = manager.context.prefillActiveTab();
+  manager.elements.get('full-link').value = 'https://typed.example/';
+  await pending;
+  assert.equal(manager.elements.get('full-link').value, 'https://typed.example/');
+});
+
+test('a rejected replacement retires stale routes without touching unchanged shortcuts', async () => {
+  const options = { failRuleUpdateAt: 2, entries: {
+    a: { url: 'https://example.org/a' },
+    b: { url: 'https://example.org/b' },
+    c: { url: 'https://example.org/c' }
+  } };
+  const worker = runBackground(options);
+  await worker.updated;
+  delete options.entries.a;
+  options.entries.c.url = 'https://example.org/new';
+  assert.equal((await sendBackgroundMessage(worker, { type: 'rules-ready' })).ok, false);
+  assert.deepEqual(worker.appliedUpdates.at(-1), { removeRuleIds: [1, 3] });
+});
+
+test('retry installs the saved redirect without another write or navigation', async () => {
+  const manager = runManager();
+  const worker = runBackground({ getEntries: manager.getEntries, failRuleUpdateAt: 2 });
+  await worker.updated;
+  const { chrome } = manager.context;
+  chrome.runtime.sendMessage = message => sendBackgroundMessage(worker, message);
+  const set = chrome.storage.sync.set;
+  let writes = 0;
+  chrome.storage.sync.set = values => { writes++; return set(values); };
+  await manager.context.initialize();
+  await saveManagerShortcut(manager, 'docs');
+  const action = manager.elements.get('test-shortcut');
+  assert.equal(manager.elements.get('add-section').open, false);
+  assert.equal(manager.elements.get('toast').dataset.type, 'error');
+  assert.equal(action.textContent, 'Retry redirect');
+  await manager.advanceTime(10000);
+  assert.equal(manager.elements.get('toast').matches(':popover-open'), true);
+  await action.click();
+  assert.equal(writes, 1);
+  assert.equal(worker.appliedUpdates.at(-1).addRules[0].action.redirect.url, 'https://example.com/docs');
+  assert.deepEqual(worker.navigations, []);
+  assert.equal(manager.elements.get('toast').dataset.type, 'success');
+  assert.equal(action.textContent, 'Test shortcut');
 });

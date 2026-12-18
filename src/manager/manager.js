@@ -2,11 +2,8 @@
 // into declarative redirect rules whenever this side panel changes storage.
 const CONFIG = {
   HELP_URL: 'https://github.com/taichikuji/Linker/wiki/How-to-use-Linker',
-  MAX_SHORTCUT_LENGTH: 100,
   MAX_IMPORT_BYTES: 100 * 1024,
-  MAX_IMPORT_ENTRIES: 500,
-  ALLOWED_PROTOCOLS: ['http:', 'https:'],
-  VARIABLE_TOKEN: '{*}'
+  MAX_IMPORT_ENTRIES: 500
 };
 
 const MAX_REGEX_RULES = chrome.declarativeNetRequest.MAX_NUMBER_OF_REGEX_RULES;
@@ -14,7 +11,10 @@ const REGEX_RULE_WARNING_THRESHOLD = Math.max(0, MAX_REGEX_RULES - 100);
 
 const state = {
   entries: {},
+  sortedEntries: [],
   editingShortcut: null,
+  editingEntry: null,
+  loadRevision: 0,
   savedResult: null,
   testingShortcut: false,
   windowId: null,
@@ -68,7 +68,7 @@ chrome.runtime.onMessage.addListener(message => {
   if (message?.type === 'focus-search' && message.windowId === state.windowId) {
     focusSearch();
   }
-  if (message?.type === 'rule-update-failed') {
+  if (message?.type === 'rule-update-failed' && !state.savedResult?.retry) {
     showToast('Shortcuts were saved, but browser routing could not be updated.', 'error');
   }
 });
@@ -85,7 +85,7 @@ async function prefillActiveTab() {
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!elements.addSection.open || state.editingShortcut) return;
+    if (!elements.addSection.open || state.editingShortcut || elements.urlInput.value) return;
     elements.urlInput.value = isValidTargetUrl(tab?.url) ? tab.url : '';
     updateVariableFields();
     renderDestinationHints();
@@ -112,8 +112,12 @@ async function prefillNewShortcut() {
 
 function setupEventListeners() {
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !elements.confirmModal.open
-      && elements.toast.matches(':popover-open')) hideToast();
+    if (event.key === 'Escape' && !event.isComposing && !elements.confirmModal.open
+      && !elements.actionsMenu.matches(':popover-open')) {
+      if (elements.toast.matches(':popover-open')) hideToast();
+      else if (elements.editorForm.contains(event.target)) elements.cancelEditButton.click();
+      return;
+    }
     if (event.key.toLowerCase() !== 'f' || !(event.metaKey || event.ctrlKey)
       || event.altKey || event.shiftKey || elements.confirmModal.open) return;
     const target = event.target;
@@ -123,7 +127,7 @@ function setupEventListeners() {
   });
   elements.search.addEventListener('input', renderEntries);
   elements.search.addEventListener('keydown', event => {
-    if (event.key === 'Enter') elements.itemList.querySelector('.shortcut-open')?.click();
+    if (event.key === 'Enter' && !event.isComposing) elements.itemList.querySelector('.shortcut-open')?.click();
   });
   elements.editorForm.addEventListener('submit', event => {
     event.preventDefault();
@@ -146,7 +150,7 @@ function setupEventListeners() {
     elements.addSection.open = false;
     elements.addSection.querySelector('summary').focus();
   });
-  elements.testButton.addEventListener('click', testSavedShortcut);
+  elements.testButton.addEventListener('click', runSavedAction);
   elements.savedEditButton.addEventListener('click', () => {
     if (state.savedResult) startEditing(state.savedResult.shortcut);
   });
@@ -164,36 +168,6 @@ function setupEventListeners() {
   elements.fileInput.addEventListener('change', importShortcuts);
   elements.exportButton.addEventListener('click', exportShortcuts);
   elements.toastClose.addEventListener('click', hideToast);
-}
-
-function isStoredEntry(value) {
-  return Boolean(
-    value
-    && typeof value === 'object'
-    && isValidTargetUrl(value.url)
-    && (!hasVariable(value.url) || isValidTargetUrl(value.fallbackUrl))
-  );
-}
-
-function isValidShortcut(shortcut) {
-  return shortcut.length > 0
-    && shortcut.length <= CONFIG.MAX_SHORTCUT_LENGTH
-    && !/[\s/?#&%\\]/u.test(shortcut)
-    && new URL(`http://go/${shortcut}`).pathname === `/${shortcut}`;
-}
-
-function isValidTargetUrl(url) {
-  if (typeof url !== 'string') return false;
-
-  try {
-    return CONFIG.ALLOWED_PROTOCOLS.includes(new URL(url).protocol);
-  } catch {
-    return false;
-  }
-}
-
-function hasVariable(url) {
-  return url.includes(CONFIG.VARIABLE_TOKEN);
 }
 
 function countRedirectRules(entries) {
@@ -221,11 +195,14 @@ function updateCapacityWarning() {
 }
 
 async function loadEntries() {
+  const revision = ++state.loadRevision;
   try {
     const stored = await chrome.storage.sync.get(null);
-    state.entries = Object.fromEntries(
-      Object.entries(stored).filter(([, value]) => isStoredEntry(value))
-    );
+    if (revision !== state.loadRevision) return;
+    state.sortedEntries = Object.entries(stored)
+      .filter(([key, value]) => isStoredEntry(key, value))
+      .sort(([left], [right]) => left.localeCompare(right));
+    state.entries = Object.fromEntries(state.sortedEntries);
     const saved = state.savedResult;
     const current = saved && Object.hasOwn(state.entries, saved.shortcut)
       ? state.entries[saved.shortcut] : null;
@@ -246,8 +223,7 @@ function renderDestinationHints() {
   if (state.savedResult || !isValidTargetUrl(elements.urlInput.value)) return;
 
   const destination = new URL(elements.urlInput.value).href;
-  Object.entries(state.entries)
-    .sort(([left], [right]) => left.localeCompare(right))
+  state.sortedEntries
     .forEach(([shortcut, value]) => {
       if (shortcut === state.editingShortcut) return;
       const exact = new URL(value.url).href === destination;
@@ -272,13 +248,11 @@ function renderDestinationHints() {
 
 function renderEntries() {
   const query = elements.search.value.trim().toLocaleLowerCase();
-  const entries = Object.entries(state.entries)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .filter(([shortcut, value]) => [
-      shortcut,
-      value.url,
-      value.fallbackUrl
-    ].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
+  const entries = !query ? state.sortedEntries : state.sortedEntries.filter(([shortcut, value]) => [
+    shortcut,
+    value.url,
+    value.fallbackUrl
+  ].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
 
   elements.itemList.replaceChildren();
 
@@ -303,8 +277,10 @@ function escapeSearchQuery(query) {
 // Keep shortcut names and imported text out of HTML parsing.
 function highlightText(element, value) {
   const query = elements.search.value.trim();
-  element.textContent = value;
-  if (!query) return;
+  if (!query) {
+    element.textContent = value;
+    return;
+  }
   const parts = value.split(new RegExp(`(${escapeSearchQuery(query)})`, 'gi'));
   element.replaceChildren(...parts.map((part, index) => index % 2
     ? Object.assign(document.createElement('mark'), { textContent: part })
@@ -323,6 +299,7 @@ function createEntry([shortcut, value]) {
 
   favicon.className = 'shortcut-favicon';
   favicon.alt = '';
+  favicon.loading = 'lazy';
   favicon.src = chrome.runtime.getURL(`_favicon/?pageUrl=${encodeURIComponent(openUrl)}&size=32`);
   favicon.onerror = () => {
     icon.replaceChildren();
@@ -370,6 +347,7 @@ function startEditing(shortcut) {
 
   clearSavedResult();
   state.editingShortcut = shortcut;
+  state.editingEntry = entry;
   elements.shortcutInput.value = shortcut;
   elements.urlInput.value = entry.url;
   elements.fallbackInput.value = entry.fallbackUrl ?? '';
@@ -386,6 +364,7 @@ function resetForm() {
   elements.destinationHints.replaceChildren();
   elements.destinationHints.hidden = true;
   state.editingShortcut = null;
+  state.editingEntry = null;
   elements.shortcutInput.value = '';
   elements.fallbackInput.value = '';
   elements.formTitle.textContent = 'Add new shortcut';
@@ -396,13 +375,23 @@ function clearSavedResult() {
   if (state.savedResult) hideToast();
 }
 
-async function testSavedShortcut() {
+async function runSavedAction() {
   if (!state.savedResult || state.testingShortcut) return;
   const saved = state.savedResult;
   state.testingShortcut = true;
   elements.testButton.disabled = true;
   scheduleToastDismissal();
   try {
+    if (saved.retry) {
+      const ready = await redirectsReady();
+      if (state.savedResult !== saved) return;
+      if (!ready) {
+        showToast(`Retry failed. go/${saved.shortcut} is still saved.`, 'error', saved);
+        return;
+      }
+      showToast(`Redirect ready for go/${saved.shortcut}.`, 'success', { ...saved, retry: false });
+      return;
+    }
     const response = await chrome.runtime.sendMessage({
       type: 'test-shortcut', shortcut: saved.shortcut
     });
@@ -425,6 +414,42 @@ function updateVariableFields() {
   elements.fallbackField.hidden = !parameterized;
   elements.fallbackInput.disabled = !parameterized;
   elements.fallbackInput.required = parameterized;
+}
+
+async function redirectsReady() {
+  const result = await chrome.runtime.sendMessage({ type: 'rules-ready' }).catch(() => null);
+  return result?.ok === true;
+}
+
+// Compare the values seen before editing or confirming, inside the cross-panel lock.
+async function writeEntries(changes, remove, expected) {
+  return navigator.locks.request('linker-storage', async () => {
+    const stored = await chrome.storage.sync.get(null);
+    const keys = Object.keys(changes);
+    for (const key of remove ? [...keys, remove] : keys) {
+      const previous = Object.hasOwn(expected, key) ? expected[key] : undefined;
+      const current = Object.hasOwn(stored, key) ? stored[key] : undefined;
+      if (JSON.stringify(current) !== JSON.stringify(previous)) {
+        throw new Error('Shortcuts changed. Review the current list and try again.');
+      }
+    }
+    const next = { ...stored, ...changes };
+    if (remove) delete next[remove];
+    const valid = Object.entries(next).filter(([key, value]) => isStoredEntry(key, value));
+    if (keys.length && countRedirectRules(Object.fromEntries(valid)) > MAX_REGEX_RULES) {
+      throw new Error(`Browser limit is ${MAX_REGEX_RULES} redirect rules.`);
+    }
+    if (keys.length) await chrome.storage.sync.set(changes);
+    if (remove) {
+      try {
+        await chrome.storage.sync.remove(remove);
+      } catch (error) {
+        if (keys.length) throw new Error('New shortcut saved. Could not remove the original.');
+        throw error;
+      }
+    }
+    return redirectsReady();
+  });
 }
 
 async function saveShortcut() {
@@ -451,8 +476,8 @@ async function saveShortcut() {
     return;
   }
 
-  if (hasVariable(url) && !isValidTargetUrl(fallbackUrl)) {
-    showToast('Enter a valid default URL for an empty variable.', 'error');
+  if (hasVariable(url) && !isValidDefault(fallbackUrl)) {
+    showToast('Enter an HTTP or HTTPS default URL without {*}.', 'error');
     elements.fallbackInput.focus();
     return;
   }
@@ -460,31 +485,23 @@ async function saveShortcut() {
   const entry = { url };
   if (hasVariable(url)) entry.fallbackUrl = fallbackUrl;
 
-  const nextEntries = { ...state.entries, [shortcut]: entry };
-  if (originalShortcut && originalShortcut !== shortcut) delete nextEntries[originalShortcut];
-
-  if (countRedirectRules(nextEntries) > MAX_REGEX_RULES) {
-    showToast(`Cannot save: browser limit is ${MAX_REGEX_RULES} redirect rules.`, 'error');
-    return;
-  }
-
+  const expected = { [shortcut]: undefined };
+  if (originalShortcut) expected[originalShortcut] = state.editingEntry;
   try {
-    await chrome.storage.sync.set({ [shortcut]: entry });
-    if (originalShortcut && originalShortcut !== shortcut) {
-      await chrome.storage.sync.remove(originalShortcut);
-    }
-
-    state.entries = nextEntries;
-    renderEntries();
-    updateCapacityWarning();
+    const remove = originalShortcut !== shortcut ? originalShortcut : null;
+    const ready = await writeEntries({ [shortcut]: entry }, remove, expected);
     resetForm();
     elements.addSection.open = false;
     focusSearch();
+    if (!ready) {
+      showToast(`Saved go/${shortcut}. Redirect not verified.`, 'error', { shortcut, entry, retry: true });
+      return;
+    }
     showToast(`${originalShortcut ? 'Updated' : 'Saved'} go/${shortcut}.`, 'success', { shortcut, entry });
   } catch (error) {
     console.error('Error saving shortcut:', error);
     await loadEntries();
-    showToast('Could not save the shortcut. Sync storage may be full.', 'error');
+    showToast(error.message || 'Could not save the shortcut.', 'error');
   }
 }
 
@@ -498,19 +515,21 @@ async function openShortcut(url) {
 }
 
 async function deleteShortcut(shortcut) {
+  const expected = { [shortcut]: state.entries[shortcut] };
   const confirmed = await showConfirmModal(`Delete go/${shortcut}?`);
   if (!confirmed) return;
 
   try {
-    await chrome.storage.sync.remove(shortcut);
-    delete state.entries[shortcut];
+    if (!await writeEntries({}, shortcut, expected)) {
+      showToast('Storage updated. Redirects could not be verified.', 'error');
+      return;
+    }
     if (state.editingShortcut === shortcut) resetForm();
-    renderEntries();
-    updateCapacityWarning();
+    focusSearch();
     showToast(`Deleted go/${shortcut}.`, 'success');
   } catch (error) {
     console.error('Error deleting shortcut:', error);
-    showToast('Could not delete the shortcut.', 'error');
+    showToast(error.message || 'Could not delete the shortcut.', 'error');
   }
 }
 
@@ -570,7 +589,7 @@ function parseImportData(parsed) {
       : rawFallbackUrl;
 
     if (!isValidShortcut(shortcut) || !isValidTargetUrl(url)) return [];
-    if (hasVariable(url) && !isValidTargetUrl(fallbackUrl)) return [];
+    if (hasVariable(url) && !isValidDefault(fallbackUrl)) return [];
 
     const entry = { url };
     if (hasVariable(url)) entry.fallbackUrl = fallbackUrl;
@@ -583,6 +602,7 @@ function parseImportData(parsed) {
 
   const entries = Object.fromEntries(validEntries);
   const importedCount = Object.keys(entries).length;
+  if (importedCount !== validEntries.length) throw new Error('Duplicate shortcut names after normalization.');
   return {
     entries,
     importedCount,
@@ -600,11 +620,7 @@ async function importShortcuts(event) {
     }
 
     const imported = parseImportData(JSON.parse(await file.text()));
-    const nextEntries = { ...state.entries, ...imported.entries };
-
-    if (countRedirectRules(nextEntries) > MAX_REGEX_RULES) {
-      throw new Error(`Import exceeds the browser limit of ${MAX_REGEX_RULES} redirect rules.`);
-    }
+    const expected = state.entries;
     const replacementCount = Object.keys(imported.entries)
       .filter(shortcut => Object.hasOwn(state.entries, shortcut))
       .length;
@@ -616,10 +632,10 @@ async function importShortcuts(event) {
       if (!confirmed) return;
     }
 
-    await chrome.storage.sync.set(imported.entries);
-    state.entries = nextEntries;
-    renderEntries();
-    updateCapacityWarning();
+    if (!await writeEntries(imported.entries, null, expected)) {
+      showToast('Storage updated. Redirects could not be verified.', 'error');
+      return;
+    }
 
     const suffix = imported.skippedCount > 0
       ? ` Skipped ${imported.skippedCount} invalid.`
@@ -641,7 +657,9 @@ function showToast(message, type = 'success', saved = null) {
   state.savedResult = saved;
   elements.savedActions.hidden = !saved;
   if (saved) {
-    elements.testButton.setAttribute('aria-label', `Test shortcut go/${saved.shortcut}`);
+    const action = saved.retry ? 'Retry redirect' : 'Test shortcut';
+    elements.testButton.textContent = action;
+    elements.testButton.setAttribute('aria-label', `${action} go/${saved.shortcut}`);
     elements.savedEditButton.setAttribute('aria-label', `Edit go/${saved.shortcut}`);
   }
   elements.toastMessage.textContent = message;
@@ -653,7 +671,7 @@ function showToast(message, type = 'success', saved = null) {
 function scheduleToastDismissal() {
   clearTimeout(state.toastTimeout);
   state.toastTimeout = null;
-  if (!elements.toast.matches(':popover-open') || state.testingShortcut
+  if (!elements.toast.matches(':popover-open') || state.savedResult?.retry || state.testingShortcut
     || elements.toast.matches(':hover, :focus-within')) return;
   state.toastTimeout = setTimeout(hideToast, state.savedResult ? 8000 : 3500);
 }
