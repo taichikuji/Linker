@@ -44,7 +44,8 @@ function runBackground(options = {}) {
   const api = {
     declarativeNetRequest: {
       MAX_NUMBER_OF_REGEX_RULES: 1000,
-      getDynamicRules: async () => [{ id: 99 }],
+      getDynamicRules: async () => appliedUpdates.at(-1)?.addRules ??
+        [{ id: 99, condition: { regexFilter: 'old' }, action: { redirect: { url: 'https://old.example/' } } }],
       updateDynamicRules: async details => {
         ruleUpdateCalls += 1;
         await options.beforeRuleUpdate?.(clone(details), ruleUpdateCalls);
@@ -1488,4 +1489,18 @@ test('late URL prefill does not replace a typed destination', async () => {
   manager.elements.get('full-link').value = 'https://typed.example/';
   await pending;
   assert.equal(manager.elements.get('full-link').value, 'https://typed.example/');
+});
+
+test('a rejected replacement retires stale routes without touching unchanged shortcuts', async () => {
+  const options = { failRuleUpdateAt: 2, entries: {
+    a: { url: 'https://example.org/a' },
+    b: { url: 'https://example.org/b' },
+    c: { url: 'https://example.org/c' }
+  } };
+  const worker = runBackground(options);
+  await worker.updated;
+  delete options.entries.a;
+  options.entries.c.url = 'https://example.org/new';
+  assert.equal((await sendBackgroundMessage(worker, { type: 'rules-ready' })).ok, false);
+  assert.deepEqual(worker.appliedUpdates.at(-1), { removeRuleIds: [1, 3] });
 });

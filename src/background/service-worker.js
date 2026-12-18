@@ -90,18 +90,24 @@ async function updateRedirectRules(verifyOnly) {
   if (verifyOnly && snapshot === appliedSnapshot) return entries;
   const newRules = buildRedirectRules(entries);
 
-  if (newRules.length > MAX_REGEX_RULES) {
-    throw new Error(
-      `Generated ${newRules.length} regex rules; browser limit is ${MAX_REGEX_RULES}.`
-    );
-  }
-
   const oldRules = await chrome.declarativeNetRequest.getDynamicRules();
-
-  await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: oldRules.map(rule => rule.id),
-    addRules: newRules
-  });
+  try {
+    if (newRules.length > MAX_REGEX_RULES) {
+      throw new Error(`Generated ${newRules.length} regex rules; browser limit is ${MAX_REGEX_RULES}.`);
+    }
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: oldRules.map(rule => rule.id),
+      addRules: newRules
+    });
+  } catch (error) {
+    // Atomic rejection leaves old destinations active. Retire only obsolete routes.
+    appliedSnapshot = undefined;
+    const route = rule => JSON.stringify([rule.condition.regexFilter, rule.action.redirect]);
+    const wanted = new Set(newRules.map(route));
+    const stale = oldRules.filter(rule => !wanted.has(route(rule))).map(rule => rule.id);
+    if (stale.length) await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: stale });
+    throw error;
+  }
   appliedSnapshot = snapshot;
   return entries;
 }
