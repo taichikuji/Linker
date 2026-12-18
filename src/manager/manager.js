@@ -84,7 +84,7 @@ async function prefillActiveTab() {
 
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!elements.addSection.open || state.editingShortcut) return;
+    if (!elements.addSection.open || state.editingShortcut || elements.urlInput.value) return;
     elements.urlInput.value = isValidTargetUrl(tab?.url) ? tab.url : '';
     updateVariableFields();
     renderDestinationHints();
@@ -111,8 +111,12 @@ async function prefillNewShortcut() {
 
 function setupEventListeners() {
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !elements.confirmModal.open
-      && elements.toast.matches(':popover-open')) hideToast();
+    if (event.key === 'Escape' && !event.isComposing && !elements.confirmModal.open
+      && !elements.actionsMenu.matches(':popover-open')) {
+      if (elements.toast.matches(':popover-open')) hideToast();
+      else if (elements.editorForm.contains(event.target)) elements.cancelEditButton.click();
+      return;
+    }
     if (event.key.toLowerCase() !== 'f' || !(event.metaKey || event.ctrlKey)
       || event.altKey || event.shiftKey || elements.confirmModal.open) return;
     const target = event.target;
@@ -122,7 +126,7 @@ function setupEventListeners() {
   });
   elements.search.addEventListener('input', renderEntries);
   elements.search.addEventListener('keydown', event => {
-    if (event.key === 'Enter') elements.itemList.querySelector('.shortcut-open')?.click();
+    if (event.key === 'Enter' && !event.isComposing) elements.itemList.querySelector('.shortcut-open')?.click();
   });
   elements.editorForm.addEventListener('submit', event => {
     event.preventDefault();

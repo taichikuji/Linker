@@ -1478,3 +1478,13 @@ test('routing acknowledgement checks the applied snapshot and recovers after fai
   assert.equal((await check()).ok, true);
   assert.equal(worker.appliedUpdates.at(-1).addRules.length, 1);
 });
+
+test('late URL prefill does not replace a typed destination', async () => {
+  const manager = runManager({}, { activeTab: { url: 'https://tab.example/' } });
+  await manager.context.initialize();
+  manager.elements.get('add-section').open = true;
+  const pending = manager.context.prefillActiveTab();
+  manager.elements.get('full-link').value = 'https://typed.example/';
+  await pending;
+  assert.equal(manager.elements.get('full-link').value, 'https://typed.example/');
+});
