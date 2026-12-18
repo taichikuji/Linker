@@ -5,6 +5,7 @@ const { test } = require('bun:test');
 const vm = require('node:vm');
 
 const root = join(__dirname, '..');
+const validationSource = readFileSync(join(root, 'src/validation.js'), 'utf8');
 const backgroundSource = readFileSync(
   join(root, 'src/background/service-worker.js'),
   'utf8'
@@ -105,6 +106,7 @@ function runBackground(options = {}) {
     URL,
     console: { error: (...args) => errors.push(args) }
   });
+  context.importScripts = () => vm.runInContext(validationSource, context);
   vm.runInContext(backgroundSource, context);
 
   return {
@@ -304,6 +306,7 @@ function runManager(initialEntries = {}, options = {}) {
       return id;
     }
   });
+  vm.runInContext(validationSource, context);
   vm.runInContext(managerSource, context);
 
   return {
@@ -396,6 +399,7 @@ test('destination hints match parsed URLs while preserving paths, queries, and f
 test('destination hints distinguish literal templates and default destinations and render text safely', async () => {
   const result = runManager({
     issue: { url: 'https://example.com/issues/{*}', fallbackUrl: 'https://example.com/issues' },
+    'a+b': { url: 'https://example.com/issues' },
     'a<b&c': { url: 'https://example.com/issues' }
   });
   await vm.runInContext('initialize()', result.context);
@@ -405,7 +409,7 @@ test('destination hints distinguish literal templates and default destinations a
   input.value = 'https://example.com/issues';
   await input.dispatch('input');
   assert.deepEqual(hints.children.map(row => row.children[0].textContent), [
-    'Already saved as go/a<b&c', 'Default destination for go/issue'
+    'Already saved as go/a+b', 'Default destination for go/issue'
   ]);
   assert.equal(hints.children[0].children[0].tagName, 'SPAN');
   assert.equal(hints.children[0].children[0].children.length, 0);
@@ -1408,4 +1412,19 @@ test('manifest defines a Chromium MV3 service worker', () => {
   assert.equal(manifest.omnibox.keyword, 'go/');
   assert.deepEqual(manifest.host_permissions, ['*://go/*']);
   assert.equal(manifest.permissions.includes('unlimitedStorage'), false);
+});
+
+test('storage, rules and imports agree on names and literal defaults', async () => {
+  const entries = {
+    'bad/path': { url: 'https://example.org/' },
+    broken: { url: 'https://example.org/{*}', fallbackUrl: 'https://example.org/{*}' },
+    valid: { url: 'https://example.org/', rules: [] }
+  };
+  const background = runBackground({ entries });
+  assert.equal((await background.updated).addRules.length, 1);
+  const manager = runManager(entries);
+  await vm.runInContext('initialize()', manager.context);
+  assert.deepEqual([...vm.runInContext('Object.keys(state.entries)', manager.context)], ['valid']);
+  assert.equal(manager.context.parseImportData(entries).skippedCount, 2);
+  assert.throws(() => manager.context.parseImportData({ Docs: entries.valid, ' docs ': entries.valid }), /Duplicate/);
 });

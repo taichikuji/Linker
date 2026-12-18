@@ -2,11 +2,8 @@
 // into declarative redirect rules whenever this side panel changes storage.
 const CONFIG = {
   HELP_URL: 'https://github.com/taichikuji/Linker/wiki/How-to-use-Linker',
-  MAX_SHORTCUT_LENGTH: 100,
   MAX_IMPORT_BYTES: 100 * 1024,
-  MAX_IMPORT_ENTRIES: 500,
-  ALLOWED_PROTOCOLS: ['http:', 'https:'],
-  VARIABLE_TOKEN: '{*}'
+  MAX_IMPORT_ENTRIES: 500
 };
 
 const MAX_REGEX_RULES = chrome.declarativeNetRequest.MAX_NUMBER_OF_REGEX_RULES;
@@ -166,36 +163,6 @@ function setupEventListeners() {
   elements.toastClose.addEventListener('click', hideToast);
 }
 
-function isStoredEntry(value) {
-  return Boolean(
-    value
-    && typeof value === 'object'
-    && isValidTargetUrl(value.url)
-    && (!hasVariable(value.url) || isValidTargetUrl(value.fallbackUrl))
-  );
-}
-
-function isValidShortcut(shortcut) {
-  return shortcut.length > 0
-    && shortcut.length <= CONFIG.MAX_SHORTCUT_LENGTH
-    && !/[\s/?#&%\\]/u.test(shortcut)
-    && new URL(`http://go/${shortcut}`).pathname === `/${shortcut}`;
-}
-
-function isValidTargetUrl(url) {
-  if (typeof url !== 'string') return false;
-
-  try {
-    return CONFIG.ALLOWED_PROTOCOLS.includes(new URL(url).protocol);
-  } catch {
-    return false;
-  }
-}
-
-function hasVariable(url) {
-  return url.includes(CONFIG.VARIABLE_TOKEN);
-}
-
 function countRedirectRules(entries) {
   return Object.values(entries).reduce(
     (count, value) => count + (hasVariable(value.url) ? 2 : 1),
@@ -224,7 +191,7 @@ async function loadEntries() {
   try {
     const stored = await chrome.storage.sync.get(null);
     state.entries = Object.fromEntries(
-      Object.entries(stored).filter(([, value]) => isStoredEntry(value))
+      Object.entries(stored).filter(([key, value]) => isStoredEntry(key, value))
     );
     const saved = state.savedResult;
     const current = saved && Object.hasOwn(state.entries, saved.shortcut)
@@ -451,8 +418,8 @@ async function saveShortcut() {
     return;
   }
 
-  if (hasVariable(url) && !isValidTargetUrl(fallbackUrl)) {
-    showToast('Enter a valid default URL for an empty variable.', 'error');
+  if (hasVariable(url) && !isValidDefault(fallbackUrl)) {
+    showToast('Enter an HTTP or HTTPS default URL without {*}.', 'error');
     elements.fallbackInput.focus();
     return;
   }
@@ -570,7 +537,7 @@ function parseImportData(parsed) {
       : rawFallbackUrl;
 
     if (!isValidShortcut(shortcut) || !isValidTargetUrl(url)) return [];
-    if (hasVariable(url) && !isValidTargetUrl(fallbackUrl)) return [];
+    if (hasVariable(url) && !isValidDefault(fallbackUrl)) return [];
 
     const entry = { url };
     if (hasVariable(url)) entry.fallbackUrl = fallbackUrl;
@@ -583,6 +550,7 @@ function parseImportData(parsed) {
 
   const entries = Object.fromEntries(validEntries);
   const importedCount = Object.keys(entries).length;
+  if (importedCount !== validEntries.length) throw new Error('Duplicate shortcut names after normalization.');
   return {
     entries,
     importedCount,

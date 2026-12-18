@@ -1,46 +1,14 @@
-// Constants and Configuration
+importScripts('../validation.js');
+
 const CONFIG = {
   STORAGE_NAMESPACE: 'sync',
-  ALLOWED_PROTOCOLS: ['http:', 'https:'],
-  RESOURCE_TYPES: ['main_frame'],
-  VARIABLE_TOKEN: '{*}'
+  RESOURCE_TYPES: ['main_frame']
 };
 
 const MAX_REGEX_RULES = chrome.declarativeNetRequest.MAX_NUMBER_OF_REGEX_RULES;
 // This is always kept fulfilled after logging a failure, so a bad update cannot
 // prevent the next storage change from rebuilding redirect rules.
 let ruleSyncQueue = Promise.resolve();
-
-/**
- * Returns true when a stored value contains a redirectable web URL.
- * In order to provide migration path from Linkify to Linker,
- * existing Linkify entries, which use the shape `{ url, rules }`, are also considered valid.
- * The fallback URL is required only for parameterized entries.
- */
-function isValidStoredEntry(value) {
-  if (!value || typeof value !== 'object' || typeof value.url !== 'string') {
-    return false;
-  }
-
-  if (!isValidTargetUrl(value.url)) {
-    return false;
-  }
-
-  return !hasVariable(value.url)
-    || (typeof value.fallbackUrl === 'string' && isValidTargetUrl(value.fallbackUrl));
-}
-
-function isValidTargetUrl(url) {
-  try {
-    return CONFIG.ALLOWED_PROTOCOLS.includes(new URL(url).protocol);
-  } catch {
-    return false;
-  }
-}
-
-function hasVariable(url) {
-  return url.includes(CONFIG.VARIABLE_TOKEN);
-}
 
 /**
  * Escapes text before inserting it into a declarativeNetRequest RE2 pattern.
@@ -60,7 +28,7 @@ function escapeOmniboxText(value) {
 async function getStoredEntries() {
   const stored = await chrome.storage[CONFIG.STORAGE_NAMESPACE].get(null);
   return Object.entries(stored)
-    .filter(([, value]) => isValidStoredEntry(value))
+    .filter(([key, value]) => isStoredEntry(key, value))
     .sort(([left], [right]) => left.localeCompare(right));
 }
 
@@ -79,7 +47,7 @@ function buildRedirectRules(entries) {
     const defaultUrl = parameterized ? value.fallbackUrl : value.url;
 
     if (parameterized) {
-      const regexSubstitution = value.url.replaceAll(CONFIG.VARIABLE_TOKEN, '\\1');
+      const regexSubstitution = value.url.replaceAll(VARIABLE_TOKEN, '\\1');
 
       rules.push({
         id: nextRuleId++,
@@ -146,15 +114,8 @@ function scheduleRuleUpdate() {
 }
 
 async function testShortcut(shortcut) {
-  if (typeof shortcut !== 'string' || !shortcut || shortcut.length > 100
-    || /[\s/?#&%\\]/u.test(shortcut)) {
-    throw new Error('Cannot test an invalid shortcut.');
-  }
-
+  if (!isValidShortcut(shortcut)) throw new Error('Cannot test an invalid shortcut.');
   const url = `http://go/${shortcut}`;
-  if (new URL(url).pathname !== `/${shortcut}`) {
-    throw new Error('Cannot test an invalid shortcut.');
-  }
 
   // Use the applied snapshot, rather than racing storage against rule installation.
   const appliedEntries = await scheduleRuleUpdate();
@@ -215,7 +176,7 @@ chrome.omnibox.onInputEntered.addListener(async (text, disposition) => {
   try {
     const entry = (await chrome.storage.sync.get(shortcut))[shortcut];
     const suffix = input.slice(name.length + 1);
-    if (!isValidStoredEntry(entry) || (suffix && !hasVariable(entry.url))) return;
+    if (!isStoredEntry(shortcut, entry) || (suffix && !hasVariable(entry.url))) return;
 
     await (disposition === 'currentTab'
       ? chrome.tabs.update({ url })
